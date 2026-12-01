@@ -1,11 +1,13 @@
 use gilrs::{Gilrs, Event, EventType, Button, Axis};
-use log::{info, error, debug}; // Asegúrate de importar debug
+use log::{info, warn, error, debug}; // Asegúrate de importar debug
 use serde::Serialize;
 use std::{thread, time::Duration};
 use tokio::net::TcpListener;
 use tokio_tungstenite::accept_async;
 use tokio::sync::broadcast;
 use futures_util::{SinkExt, StreamExt};
+
+use nexuscontroller::profile::VirtualTarget;
 
 // --- 1. DTOs (Protocolo JSON) ---
 
@@ -46,6 +48,17 @@ struct Axes {
 
 fn uuid_to_string(uuid: [u8; 16]) -> String {
     uuid.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+/// Itera un RuntimeMapping de forma determinista (por código ascendente),
+/// para que el resumen del lookup en el log sea legible y comparable.
+fn sorted_entries(
+    map: &std::collections::HashMap<u32, VirtualTarget>,
+) -> Vec<(u32, &VirtualTarget)> {
+    let mut entries: Vec<(u32, &VirtualTarget)> =
+        map.iter().map(|(code, target)| (*code, target)).collect();
+    entries.sort_by_key(|(code, _)| *code);
+    entries
 }
 
 // --- 2. MAIN DAEMON ---
@@ -99,6 +112,42 @@ async fn main() {
         },
         Err(e) => { error!("❌ Critical: {}", e); return; }
     };
+
+    // --- PERFILES (ADR-002 / #6): carga e inversión del controller_config.json ---
+    // NEXUS_CONFIG apunta a un perfil explícito: si falla, es fatal (nos lo
+    // han pedido a propósito). Sin NEXUS_CONFIG se prueba el
+    // controller_config.json del directorio actual (opcional): si no está,
+    // modo directo como siempre (backwards-compatible con el spike del host).
+    let (config_path, explicit) = match std::env::var("NEXUS_CONFIG") {
+        Ok(p) => (p, true),
+        Err(_) => ("controller_config.json".to_string(), false),
+    };
+    if explicit || std::path::Path::new(&config_path).exists() {
+        match nexuscontroller::profile::load_profile(&config_path) {
+            Ok(mapping) => {
+                info!("📂 Perfil cargado: {} [{}]", mapping.name, mapping.guid);
+                for (code, target) in sorted_entries(&mapping.buttons) {
+                    info!("🗺️  Mapped Hardware Button {} to {:?}", code, target);
+                }
+                for (code, target) in sorted_entries(&mapping.axes) {
+                    info!("🗺️  Mapped Hardware Axis {} to {:?}", code, target);
+                }
+                for (code, target) in sorted_entries(&mapping.hats) {
+                    info!("🗺️  Mapped Hardware Hat {} to {:?}", code, target);
+                }
+                info!("⚖️  Baseline de reposo: {} ejes calibrados", mapping.baseline.len());
+            }
+            Err(e) if explicit => {
+                error!("❌ Perfil {}: {:#}", config_path, e);
+                return;
+            }
+            Err(e) => {
+                warn!("⚠️ Perfil {} ilegible ({:#}); continuando en modo directo", config_path, e);
+            }
+        }
+    } else {
+        info!("📂 Sin perfil: modo directo (gilrs → DTO sin remapear)");
+    }
 
     loop {
         while let Some(Event { id, event, .. }) = gilrs.next_event() {
