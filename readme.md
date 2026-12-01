@@ -69,7 +69,7 @@ Current focus: **Phase 2 (Intelligent Driver)** - Restoring feature parity with 
 - [ ] **Phase 2: The "Smart" Driver (Priority)**
     - [ ] **Signal Normalization:** Implement software deadzones and "anti-drift" logic (Replaces `scientific_mapper.py`).
     - [ ] **Data-Driven Configuration:** JSON-based remapping for non-standard controllers.
-    - [ ] **Calibration Tool:** CLI utility to generate hardware profiles.
+    - [x] **Calibration Tool:** CLI utility to generate hardware profiles. `cargo run --release --bin scientific_mapper` (see #7).
 
 - [ ] **Phase 3: Orchestration & Hardware Expansion**
     - [ ] **Binary Protocol / Bit-Packing:** Fast-path serialization for serial/hardware consumers.
@@ -81,7 +81,7 @@ Current focus: **Phase 2 (Intelligent Driver)** - Restoring feature parity with 
 .
 ├── src/                # Rust Source Code
 │   ├── main.rs         # Daemon Entry Point
-│   └── bin/            # Utility binaries (sniffers)
+│   └── bin/            # Utility binaries (sniffers, scientific mapper)
 ├── examples/           # Client-side implementations
 │   └── cybermaze/      # Reference Game Implementation
 └── legacy-python/      # Old Python v0.1.0 implementation (Archived)
