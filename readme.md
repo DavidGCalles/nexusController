@@ -68,7 +68,7 @@ Current focus: **Phase 2 (Intelligent Driver)** - Restoring feature parity with 
 
 - [ ] **Phase 2: The "Smart" Driver (Priority)**
     - [ ] **Signal Normalization:** Implement software deadzones and "anti-drift" logic (Replaces `scientific_mapper.py`).
-    - [ ] **Data-Driven Configuration:** JSON-based remapping for non-standard controllers.
+    - [x] **Data-Driven Configuration:** JSON-based remapping for non-standard controllers. See #6 (`NEXUS_CONFIG` / `controller_config.json`).
     - [x] **Calibration Tool:** CLI utility to generate hardware profiles. `cargo run --release --bin scientific_mapper` (see #7).
 
 - [ ] **Phase 3: Orchestration & Hardware Expansion**

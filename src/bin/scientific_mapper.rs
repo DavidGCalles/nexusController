@@ -12,6 +12,7 @@
 //! ```
 
 use gilrs::{Axis, Button, GamepadId, Gilrs};
+use nexuscontroller::codes::{uuid_to_string, AXIS_TABLE, BUTTON_AS_AXIS_OFFSET, BUTTON_TABLE};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -40,46 +41,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const BUTTON_AS_AXIS_OFFSET: u32 = 100;
 
 // --- Espacio de códigos (ADR-002) ---
-// gilrs no expone IDs numéricos crudos como pygame: abstrae los mandos a sus
-// enums `Button`/`Axis`. El "ID de hardware" del perfil es el índice del
-// elemento en estas tablas canónicas. Productor (este bin) y consumidor
-// (el lookup de #6) viven en el mismo repo y comparten este espacio de códigos,
-// de modo que `controller_config.json` sigue siendo Name -> ID e invertible.
-
-/// Todas las variantes conocidas de `gilrs::Button` (sin Unknown).
-const BUTTON_TABLE: &[Button] = &[
-    Button::South,
-    Button::East,
-    Button::C,
-    Button::North,
-    Button::West,
-    Button::Z,
-    Button::LeftTrigger,
-    Button::LeftTrigger2,
-    Button::RightTrigger,
-    Button::RightTrigger2,
-    Button::Select,
-    Button::Start,
-    Button::Mode,
-    Button::LeftThumb,
-    Button::RightThumb,
-    Button::DPadUp,
-    Button::DPadDown,
-    Button::DPadLeft,
-    Button::DPadRight,
-];
-
-/// Todas las variantes conocidas de `gilrs::Axis` (sin Unknown).
-const AXIS_TABLE: &[Axis] = &[
-    Axis::LeftStickX,
-    Axis::LeftStickY,
-    Axis::LeftZ,
-    Axis::RightStickX,
-    Axis::RightStickY,
-    Axis::RightZ,
-    Axis::DPadX,
-    Axis::DPadY,
-];
+// Las tablas canónicas viven ahora en la lib compartida (`src/codes.rs`),
+// que también usa el consumidor del perfil (#6): productor y consumidor
+// comparten literalmente las mismas constantes, de modo que el JSON sigue
+// siendo Name -> ID invertible.
 
 /// Targets semánticos estándar, en el mismo orden que el legacy v0.1.
 const BUTTON_TARGETS: &[&str] = &[
@@ -114,10 +79,6 @@ struct ControllerProfile {
     axes: BTreeMap<String, u32>,
     hats: BTreeMap<String, u32>,
     baseline: BTreeMap<String, f32>,
-}
-
-fn uuid_to_string(uuid: [u8; 16]) -> String {
-    uuid.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 // --- Helpers de captura ---
