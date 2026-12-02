@@ -12,7 +12,7 @@
 //! ```
 
 use gilrs::{Axis, Button, GamepadId, Gilrs};
-use nexuscontroller::codes::{uuid_to_string, AXIS_TABLE, BUTTON_TABLE};
+use nexuscontroller::codes::{uuid_to_string, AXIS_TABLE, BUTTON_AS_AXIS_OFFSET, BUTTON_TABLE};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -219,6 +219,98 @@ fn capture_axis(
     }
 }
 
+/// Captura un gatillo. Hay dos canales posibles según el hardware:
+/// - Analógico: eje conocido de gilrs (LeftZ/RightZ), como en mandos con
+///   gatillo analógico estándar.
+/// - Digital: botón de gatillo (LeftTrigger2/RightTrigger2) con valor 0..1,
+///   el mismo del que el daemon alimenta `lt`/`rt`. Es el único canal visible
+///   en mandos como el DragonRise KROM, cuyo eje analógico (ABS_BRAKE) queda
+///   como Axis::Unknown para gilrs y por tanto invisible al polling de ejes
+///   (lo que dejaba el wizard colgado en TRIGGER_LEFT).
+/// Gana el primer canal que supere DELTA_THRESHOLD y se sostenga HOLD_TIME;
+/// el canal digital se serializa como "botón-como-eje" (BUTTON_TABLE index +
+/// BUTTON_AS_AXIS_OFFSET) para que el consumidor (#6) sepa leerlo del botón.
+fn capture_trigger(
+    gilrs: &mut Gilrs,
+    id: GamepadId,
+    baseline: &mut BTreeMap<u32, f32>,
+    target: &str,
+) -> u32 {
+    /// Canal por el que se está confirmando el gatillo.
+    #[derive(Clone, Copy, PartialEq)]
+    enum TriggerChannel {
+        Axis(usize),
+        Button(usize),
+    }
+
+    wait_for_neutral(gilrs, id, baseline);
+    println!("👉 MUEVE/APRIETA A FONDO: [ {} ]", target.to_uppercase());
+    let button = if target == "trigger_left" {
+        Button::LeftTrigger2
+    } else {
+        Button::RightTrigger2
+    };
+    let button_idx = BUTTON_TABLE
+        .iter()
+        .position(|&b| b == button)
+        .expect("gatillo presente en BUTTON_TABLE");
+    let mut candidate: Option<TriggerChannel> = None;
+    let mut held_since: Option<Instant> = None;
+    loop {
+        pump(gilrs);
+        let pad = gilrs.gamepad(id);
+        let (best_axis, axis_delta) = max_axis_delta(&pad, baseline);
+        let button_delta = pad
+            .button_data(button)
+            .map(|d| d.value())
+            .unwrap_or(0.0);
+        // Gana el canal con mayor desviación (empate: el analógico, que
+        // preserva la graduación). Cambiar de canal reinicia la cuenta.
+        let winner = if axis_delta > DELTA_THRESHOLD && axis_delta >= button_delta {
+            Some(TriggerChannel::Axis(best_axis))
+        } else if button_delta > DELTA_THRESHOLD {
+            Some(TriggerChannel::Button(button_idx))
+        } else {
+            None
+        };
+        match (candidate, winner) {
+            (None, Some(w)) => {
+                candidate = Some(w);
+                held_since = Some(Instant::now());
+            }
+            (Some(c), Some(w)) if c == w => {
+                if held_since.map_or(false, |t| t.elapsed() >= HOLD_TIME) {
+                    return match c {
+                        TriggerChannel::Axis(i) => {
+                            println!("   ✅ Confirmado: eje {} ({:?})", i, AXIS_TABLE[i]);
+                            i as u32
+                        }
+                        TriggerChannel::Button(i) => {
+                            let code = BUTTON_AS_AXIS_OFFSET + i as u32;
+                            println!(
+                                "   ✅ Confirmado: botón de gatillo {} ({:?}) — canal digital, ID {}",
+                                i,
+                                BUTTON_TABLE[i],
+                                code
+                            );
+                            // En reposo el botón vale 0: baseline explícita 0
+                            // para que el consumidor (#6) aplique la misma
+                            // lógica de deadzone que a los ejes.
+                            baseline.insert(code, 0.0);
+                            code
+                        }
+                    };
+                }
+            }
+            _ => {
+                candidate = None;
+                held_since = None;
+            }
+        }
+        sleep(POLL_INTERVAL);
+    }
+}
+
 /// Captura el D-Pad. gilrs no tiene "hats" como pygame: el dpad aparece como
 /// botones (DPadUp..) o como ejes (DPadX/DPadY). Aceptamos cualquiera de las
 /// dos vías para "arriba" y fijamos el hat 0 (solo existe un dpad por mando).
@@ -287,7 +379,7 @@ fn main() {
     );
 
     // --- Wizard (mismo flujo que el legacy v0.1) ---
-    let baseline = get_baseline(&mut gilrs, id);
+    let mut baseline = get_baseline(&mut gilrs, id);
 
     let mut buttons = BTreeMap::new();
     for target in BUTTON_TARGETS {
@@ -299,10 +391,14 @@ fn main() {
 
     let mut axes = BTreeMap::new();
     for target in AXIS_TARGETS {
-        axes.insert(
-            (*target).to_string(),
-            capture_axis(&mut gilrs, id, &baseline, target),
-        );
+        // Los gatillos aceptan doble canal (eje analógico o botón digital
+        // según el hardware); el resto de ejes, captura analógica pura.
+        let code = if *target == "trigger_left" || *target == "trigger_right" {
+            capture_trigger(&mut gilrs, id, &mut baseline, target)
+        } else {
+            capture_axis(&mut gilrs, id, &baseline, target)
+        };
+        axes.insert((*target).to_string(), code);
     }
 
     let mut hats = BTreeMap::new();
