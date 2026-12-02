@@ -73,6 +73,8 @@ pub struct ControllerProfile {
     pub guid: String,
     #[serde(default)]
     pub buttons: BTreeMap<String, u32>,
+    /// IDs de hardware: índice de AXIS_TABLE, o índice de BUTTON_TABLE +
+    /// codes::BUTTON_AS_AXIS_OFFSET para gatillos digitales (button-as-axis).
     #[serde(default)]
     pub axes: BTreeMap<String, u32>,
     #[serde(default)]
@@ -199,5 +201,31 @@ mod tests {
     #[test]
     fn missing_file_is_an_error() {
         assert!(load_profile("/tmp/no_existe_ni_va_a_existir.json").is_err());
+    }
+
+    /// Perfil estilo DragonRise KROM: los gatillos viajan como
+    /// botones-como-eje (107 = LeftTrigger2 + 100, 109 = RightTrigger2 + 100).
+    #[test]
+    fn inverts_button_as_axis_trigger_codes() {
+        let krom = r#"{
+            "name": "TG2 Controller",
+            "guid": "",
+            "buttons": { "face_bottom": 0 },
+            "axes": {
+                "left_stick_x": 0,
+                "left_stick_y": 1,
+                "right_stick_x": 3,
+                "right_stick_y": 4,
+                "trigger_left": 107,
+                "trigger_right": 109
+            },
+            "hats": { "dpad": 0 },
+            "baseline": { "0": 0.0, "107": 0.0, "109": 0.0 }
+        }"#;
+        let profile: ControllerProfile = serde_json::from_str(krom).unwrap();
+        let mapping = profile.into_runtime_mapping().unwrap();
+        assert_eq!(mapping.axes.get(&107), Some(&VirtualTarget::TriggerLeft));
+        assert_eq!(mapping.axes.get(&109), Some(&VirtualTarget::TriggerRight));
+        assert_eq!(mapping.baseline.get(&107), Some(&0.0));
     }
 }
