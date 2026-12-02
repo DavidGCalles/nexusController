@@ -66,6 +66,35 @@ pub fn axis_from_code(code: u32) -> Option<Axis> {
     AXIS_TABLE.get(code as usize).copied()
 }
 
+/// Offset que marca un ID "botón-como-eje" dentro del mapa `axes` del perfil
+/// (ADR-002): los gatillos que el hardware solo reporta como botón digital
+/// (p. ej. DragonRise KROM, cuyo eje analógico ABS_BRAKE queda como
+/// Axis::Unknown para gilrs) se serializan como índice de BUTTON_TABLE +
+/// este offset. Los IDs 0..AXIS_TABLE.len() siguen siendo índices de
+/// AXIS_TABLE.
+pub const BUTTON_AS_AXIS_OFFSET: u32 = 100;
+
+/// ¿Es este ID del mapa `axes` un botón-como-eje?
+pub fn is_button_as_axis(code: u32) -> bool {
+    code >= BUTTON_AS_AXIS_OFFSET
+}
+
+/// ID de botón-como-eje para un botón de gilrs (mapa `axes` del perfil).
+pub fn button_as_axis_code(b: Button) -> Option<u32> {
+    button_code(b).map(|c| c + BUTTON_AS_AXIS_OFFSET)
+}
+
+/// Parte un ID del mapa `axes` según su espacio: Some((true, i)) = botón i
+/// de BUTTON_TABLE, Some((false, i)) = eje i de AXIS_TABLE, None = fuera de tabla.
+pub fn split_axis_code(code: u32) -> Option<(bool, u32)> {
+    if is_button_as_axis(code) {
+        button_from_code(code - BUTTON_AS_AXIS_OFFSET)
+            .map(|_| (true, code - BUTTON_AS_AXIS_OFFSET))
+    } else {
+        axis_from_code(code).map(|_| (false, code))
+    }
+}
+
 /// GUID del mando en hex plano, igual que lo emite el daemon.
 pub fn uuid_to_string(uuid: [u8; 16]) -> String {
     uuid.iter().map(|b| format!("{:02x}", b)).collect()
@@ -97,5 +126,18 @@ mod tests {
         assert_eq!(button_code(Button::DPadRight), Some(18));
         assert_eq!(axis_code(Axis::LeftStickX), Some(0));
         assert_eq!(axis_code(Axis::DPadY), Some(7));
+    }
+
+    #[test]
+    fn button_as_axis_codes_live_above_the_axis_space() {
+        // Gatillo digital (KROM): LeftTrigger2=7 -> 107, RightTrigger2=9 -> 109.
+        assert_eq!(button_as_axis_code(Button::LeftTrigger2), Some(107));
+        assert_eq!(button_as_axis_code(Button::RightTrigger2), Some(109));
+        assert!(is_button_as_axis(107));
+        // DPadY=7 sigue siendo un eje legítimo, no un botón-como-eje.
+        assert!(!is_button_as_axis(7));
+        assert_eq!(split_axis_code(107), Some((true, 7)));
+        assert_eq!(split_axis_code(4), Some((false, 4)));
+        assert_eq!(split_axis_code(999), None);
     }
 }
