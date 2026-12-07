@@ -119,6 +119,43 @@
         /* GUID Debug */
         .guid-text { font-size: 0.7em; color: #444; text-align: center; margin-top: 10px; font-family: monospace; }
 
+        /* CONNECTION BAR */
+        .conn-bar {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 30px;
+            padding: 10px 16px;
+            background: var(--card-bg);
+            border: 1px solid #333;
+            border-radius: 8px;
+            font-family: monospace;
+        }
+        .conn-bar label { color: #aaa; font-size: 0.85em; }
+        .conn-bar input {
+            background: #000;
+            color: var(--accent);
+            border: 1px solid #444;
+            border-radius: 6px;
+            padding: 6px 10px;
+            font-family: monospace;
+            font-size: 0.9em;
+            width: 180px;
+        }
+        .conn-bar input:focus { outline: none; border-color: var(--accent); }
+        .conn-bar button {
+            background: var(--accent-dim);
+            color: var(--accent);
+            border: 1px solid var(--accent);
+            border-radius: 6px;
+            padding: 6px 14px;
+            font-family: monospace;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        .conn-bar button:hover { background: var(--accent); color: #000; }
+        .conn-hint { font-size: 0.8em; color: var(--disconnected); max-width: 460px; }
+
     </style>
 </head>
 <body>
@@ -126,27 +163,85 @@
     <h1>Nexus Control Center</h1>
     <div class="status-bar">WebSocket Status: <span id="ws-status" style="color: #ff4444">DISCONNECTED</span></div>
 
+    <div class="conn-bar">
+        <label for="host-input">Nexus host:</label>
+        <input id="host-input" type="text" placeholder="e.g. 192.168.1.20" autocomplete="off" spellcheck="false">
+        <button id="connect-btn" type="button">Connect</button>
+        <span id="conn-hint" class="conn-hint"></span>
+    </div>
+
     <div id="controllers-container">
         </div>
 
     <script>
         const container = document.getElementById('controllers-container');
         const wsStatus = document.getElementById('ws-status');
+        const hostInput = document.getElementById('host-input');
+        const connectBtn = document.getElementById('connect-btn');
+        const connHint = document.getElementById('conn-hint');
         const controllers = {}; // Mapa ID -> Elemento DOM
 
-        function connect() {
-            const ws = new WebSocket("ws://localhost:8765");
+        const WS_PORT = 8765;
+        const STORAGE_KEY = 'nexus-host';
+        const storage = {
+            get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+            set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+        };
+        let currentHost = null;
+        let ws = null;
+        let retryTimer = null;
+
+        // Host resolution: ?host= URL param > location.hostname (file served by the nexus host itself) > localStorage (downloaded file:// copy)
+        function resolveInitialHost() {
+            const urlHost = new URLSearchParams(location.search).get('host');
+            if (urlHost && urlHost.trim()) return urlHost.trim();
+            if (location.hostname) return location.hostname;
+            return (storage.get(STORAGE_KEY) || '').trim();
+        }
+
+        function setHint(msg) {
+            connHint.innerText = msg || '';
+        }
+
+        function connect(host) {
+            host = (host || '').trim();
+            if (!host) {
+                setHint('Type the nexus host IP first (e.g. 192.168.1.20).');
+                return;
+            }
+            if (host === currentHost && ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+                return; // already connected (or connecting) to this host
+            }
+            currentHost = host;
+            hostInput.value = host;
+            clearTimeout(retryTimer);
+            if (ws) {
+                ws.onclose = null; // avoid a stale retry from the old socket
+                try { ws.close(); } catch (e) {}
+            }
+            const url = 'ws://' + host + ':' + WS_PORT;
+            wsStatus.innerText = 'CONNECTING ' + url + ' ...';
+            wsStatus.style.color = '#e0a000';
+            setHint('');
+            ws = new WebSocket(url);
 
             ws.onopen = () => {
-                wsStatus.innerText = "ONLINE";
-                wsStatus.style.color = "#00ff9d";
-                console.log("Nexus Connected");
+                storage.set(STORAGE_KEY, host);
+                wsStatus.innerText = 'ONLINE ' + url;
+                wsStatus.style.color = '#00ff9d';
+                setHint('');
+                console.log('Nexus Connected:', url);
             };
 
             ws.onclose = () => {
-                wsStatus.innerText = "OFFLINE (Retrying...)";
-                wsStatus.style.color = "#ff4444";
-                setTimeout(connect, 2000);
+                wsStatus.innerText = 'OFFLINE (Retrying...)';
+                wsStatus.style.color = '#ff4444';
+                if (location.protocol === 'https:') {
+                    setHint('Blocked: browsers refuse plain ws:// from an HTTPS page. Serve this file over HTTP or open it via file://.');
+                } else {
+                    setHint('Cannot reach ' + url + '. Check the IP, that the nexus daemon is running and that port ' + WS_PORT + ' is open.');
+                }
+                retryTimer = setTimeout(function () { connect(currentHost); }, 2000);
             };
 
             ws.onmessage = (event) => {
@@ -158,6 +253,9 @@
                 }
             };
         }
+
+        connectBtn.addEventListener('click', function () { connect(hostInput.value); });
+        hostInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') connect(hostInput.value); });
 
         function handleData(state) {
             const cardId = `ctrl-${state.id}`;
@@ -296,7 +394,14 @@
             }
         }
 
-        connect();
+        // Initial host + autoconnect (URL param, served-by-host, or last used)
+        const initialHost = resolveInitialHost();
+        hostInput.value = initialHost;
+        if (initialHost) {
+            connect(initialHost);
+        } else {
+            setHint('Downloaded copy: type the nexus host IP and press Connect, or open viewer.html?host=<ip>.');
+        }
     </script>
 </body>
 </html>
