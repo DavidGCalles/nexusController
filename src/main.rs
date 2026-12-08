@@ -1,13 +1,16 @@
-use gilrs::{Gilrs, Event, EventType, Button, Axis};
-use log::{info, warn, error, debug}; // Asegúrate de importar debug
+use gilrs::{Gilrs, Event, EventType, Button, Axis, GamepadId};
+use log::{info, warn, error, debug};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::{thread, time::Duration};
 use tokio::net::TcpListener;
 use tokio_tungstenite::accept_async;
 use tokio::sync::broadcast;
 use futures_util::{SinkExt, StreamExt};
 
-use nexuscontroller::profile::VirtualTarget;
+use nexuscontroller::codes::uuid_to_string;
+use nexuscontroller::profile::{self, RuntimeMapping, VirtualTarget};
+use nexuscontroller::router::{InputState, RawEvent};
 
 // --- 1. DTOs (Protocolo JSON) ---
 
@@ -46,8 +49,35 @@ struct Axes {
     lt: f32, rt: f32,
 }
 
-fn uuid_to_string(uuid: [u8; 16]) -> String {
-    uuid.iter().map(|b| format!("{:02x}", b)).collect()
+impl From<&InputState> for Buttons {
+    fn from(s: &InputState) -> Self {
+        Buttons {
+            south: s.face_bottom,
+            east: s.face_right,
+            west: s.face_left,
+            north: s.face_top,
+            lb: s.shoulder_left,
+            rb: s.shoulder_right,
+            l3: s.thumb_l,
+            r3: s.thumb_r,
+            start: s.start,
+            select: s.select,
+            d_up: s.dpad_up,
+            d_down: s.dpad_down,
+            d_left: s.dpad_left,
+            d_right: s.dpad_right,
+        }
+    }
+}
+
+impl From<&InputState> for Axes {
+    fn from(s: &InputState) -> Self {
+        Axes {
+            lx: s.lx, ly: s.ly,
+            rx: s.rx, ry: s.ry,
+            lt: s.lt, rt: s.rt,
+        }
+    }
 }
 
 /// Itera un RuntimeMapping de forma determinista (por código ascendente),
@@ -67,7 +97,7 @@ fn sorted_entries(
 async fn main() {
     // Configura el log para ver DEBUG si el usuario lo pide, sino INFO
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    info!("🦀 Nexus Core v0.4.1 - Verbose Mode Enabled");
+    info!("🦀 Nexus Core v0.5.0 - Dynamic Input Router (#8)");
 
     let (tx, _rx) = broadcast::channel::<String>(100);
     let tx_server = tx.clone();
@@ -114,28 +144,25 @@ async fn main() {
     };
 
     // --- PERFILES (ADR-002 / #6): carga e inversión del controller_config.json ---
-    // NEXUS_CONFIG apunta a un perfil explícito: si falla, es fatal (nos lo
-    // han pedido a propósito). Sin NEXUS_CONFIG se prueba el
-    // controller_config.json del directorio actual (opcional): si no está,
-    // modo directo como siempre (backwards-compatible con el spike del host).
     let (config_path, explicit) = match std::env::var("NEXUS_CONFIG") {
         Ok(p) => (p, true),
         Err(_) => ("controller_config.json".to_string(), false),
     };
-    if explicit || std::path::Path::new(&config_path).exists() {
-        match nexuscontroller::profile::load_profile(&config_path) {
-            Ok(mapping) => {
-                info!("📂 Perfil cargado: {} [{}]", mapping.name, mapping.guid);
-                for (code, target) in sorted_entries(&mapping.buttons) {
+    let mapping: Option<RuntimeMapping> = if explicit || std::path::Path::new(&config_path).exists() {
+        match profile::load_profile(&config_path) {
+            Ok(m) => {
+                info!("📂 Perfil cargado: {} [{}]", m.name, m.guid);
+                for (code, target) in sorted_entries(&m.buttons) {
                     info!("🗺️  Mapped Hardware Button {} to {:?}", code, target);
                 }
-                for (code, target) in sorted_entries(&mapping.axes) {
+                for (code, target) in sorted_entries(&m.axes) {
                     info!("🗺️  Mapped Hardware Axis {} to {:?}", code, target);
                 }
-                for (code, target) in sorted_entries(&mapping.hats) {
+                for (code, target) in sorted_entries(&m.hats) {
                     info!("🗺️  Mapped Hardware Hat {} to {:?}", code, target);
                 }
-                info!("⚖️  Baseline de reposo: {} ejes calibrados", mapping.baseline.len());
+                info!("⚖️  Baseline de reposo: {} ejes calibrados", m.baseline.len());
+                Some(m)
             }
             Err(e) if explicit => {
                 error!("❌ Perfil {}: {:#}", config_path, e);
@@ -143,25 +170,66 @@ async fn main() {
             }
             Err(e) => {
                 warn!("⚠️ Perfil {} ilegible ({:#}); continuando en modo directo", config_path, e);
+                None
             }
         }
     } else {
         info!("📂 Sin perfil: modo directo (gilrs → DTO sin remapear)");
-    }
+        None
+    };
+
+    // Estado por mando: en modo router, cada gamepad tiene su InputState.
+    let mut states: HashMap<GamepadId, InputState> = HashMap::new();
 
     loop {
         while let Some(Event { id, event, .. }) = gilrs.next_event() {
             let pad = gilrs.gamepad(id);
             
-            // Filtramos eventos repetitivos o internos
             let should_send = matches!(event, 
                 EventType::ButtonPressed(..) | EventType::ButtonReleased(..) |
                 EventType::AxisChanged(..) | EventType::ButtonChanged(..) |
                 EventType::Connected | EventType::Disconnected
             );
 
-            if should_send {
-                let state = ControllerState {
+            if !should_send { continue; }
+
+            let state = if let Some(ref map) = mapping {
+                // --- MODO ROUTER (nexusController #8) ---
+                let input_state = states.entry(id).or_insert_with(InputState::new);
+                
+                // Procesar el evento a través del router
+                match event {
+                    EventType::ButtonChanged(btn, val, _) => {
+                        // Los gatillos analógicos (LeftTrigger2/RightTrigger2) pueden
+                        // venir como ButtonChanged: probar primero como button-as-axis
+                        if let Some(raw) = RawEvent::button_as_axis(btn, val) {
+                            if map.axes.contains_key(&raw.code) {
+                                input_state.update(&raw, map);
+                            } else if let Some(raw_btn) = RawEvent::from_gilrs(&event) {
+                                input_state.update(&raw_btn, map);
+                            }
+                        } else if let Some(raw) = RawEvent::from_gilrs(&event) {
+                            input_state.update(&raw, map);
+                        }
+                    }
+                    _ => {
+                        if let Some(raw) = RawEvent::from_gilrs(&event) {
+                            input_state.update(&raw, map);
+                        }
+                    }
+                }
+                
+                ControllerState {
+                    id: id.into(),
+                    connected: event != EventType::Disconnected,
+                    name: pad.name().to_string(),
+                    guid: uuid_to_string(pad.uuid()),
+                    buttons: (&*input_state).into(),
+                    axes: (&*input_state).into(),
+                }
+            } else {
+                // --- MODO DIRECTO (sin perfil, backwards-compatible) ---
+                ControllerState {
                     id: id.into(),
                     connected: event != EventType::Disconnected,
                     name: pad.name().to_string(),
@@ -190,16 +258,13 @@ async fn main() {
                         lt: pad.button_data(Button::LeftTrigger2).map(|d| d.value()).unwrap_or(0.0),
                         rt: pad.button_data(Button::RightTrigger2).map(|d| d.value()).unwrap_or(0.0),
                     }
-                };
-
-                // --- DIAGNÓSTICO EN TIEMPO REAL ---
-                // Esto imprimirá en la terminal CADA VEZ que toques algo.
-                // Si esto sale, el backend funciona.
-                debug!("⚡ OUT [ID {}]: A={} LX={:.2}", state.id, state.buttons.south, state.axes.lx);
-
-                if let Ok(json) = serde_json::to_string(&state) {
-                    let _ = tx.send(json);
                 }
+            };
+
+            debug!("⚡ OUT [ID {}]: A={} LX={:.2}", state.id, state.buttons.south, state.axes.lx);
+
+            if let Ok(json) = serde_json::to_string(&state) {
+                let _ = tx.send(json);
             }
         }
         thread::sleep(Duration::from_millis(5));
