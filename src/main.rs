@@ -1,4 +1,4 @@
-use gilrs::{Gilrs, Event, EventType, Button, Axis, GilrsBuilder, GamepadId};
+use gilrs::{Gilrs, Event, EventType, Button, Axis, GamepadId};
 use log::{info, warn, error, debug};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -224,8 +224,8 @@ async fn main() {
                     connected: event != EventType::Disconnected,
                     name: pad.name().to_string(),
                     guid: uuid_to_string(pad.uuid()),
-                    buttons: input_state.into(),
-                    axes: input_state.into(),
+                    buttons: (&*input_state).into(),
+                    axes: (&*input_state).into(),
                 }
             } else {
                 // --- MODO DIRECTO (sin perfil, backwards-compatible) ---

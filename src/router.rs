@@ -5,11 +5,11 @@
 //! `RuntimeMapping` cargado del perfil (#6) para actualizar un `InputState`
 //! estricto. Incluye normalización runtime de ejes (deadzone + baseline anti-drift).
 
-use gilrs::{Axis, Button, EventType};
+use gilrs::{Button, EventType};
 use serde::Serialize;
 use std::collections::HashMap;
 
-use crate::codes::{axis_code, button_as_axis_code, button_code, is_button_as_axis, split_axis_code};
+use crate::codes::{axis_code, button_as_axis_code, button_code, split_axis_code};
 use crate::profile::{RuntimeMapping, VirtualTarget};
 
 /// Deadzone por defecto para ejes analógicos (se puede overridear por perfil).
@@ -210,8 +210,8 @@ impl InputState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::{ControllerProfile, VirtualTarget};
-    use std::collections::{BTreeMap, HashMap};
+    use crate::profile::ControllerProfile;
+    use gilrs::Axis;
 
     fn sample_mapping() -> RuntimeMapping {
         let json = r#"{

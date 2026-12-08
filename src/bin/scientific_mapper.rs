@@ -33,18 +33,11 @@ const SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
 const NEUTRAL_INTERVAL: Duration = Duration::from_millis(100);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// Offset que marca un ID "botón-como-eje" dentro del mapa `axes` del perfil:
-/// los gatillos que el hardware solo reporta como botón digital (p. ej. el
-/// DragonRise KROM, cuyo eje analógico ABS_BRAKE queda como Axis::Unknown
-/// para gilrs) se serializan como índice de BUTTON_TABLE + este offset. Los
-/// IDs 0..AXIS_TABLE.len() siguen siendo índices de AXIS_TABLE.
-const BUTTON_AS_AXIS_OFFSET: u32 = 100;
-
 // --- Espacio de códigos (ADR-002) ---
-// Las tablas canónicas viven ahora en la lib compartida (`src/codes.rs`),
-// que también usa el consumidor del perfil (#6): productor y consumidor
-// comparten literalmente las mismas constantes, de modo que el JSON sigue
-// siendo Name -> ID invertible.
+// Las tablas canónicas y el offset de botón-como-eje (BUTTON_AS_AXIS_OFFSET)
+// viven en la lib compartida (`src/codes.rs`), que también usa el consumidor
+// del perfil (#6): productor y consumidor comparten literalmente las mismas
+// constantes, de modo que el JSON sigue siendo Name -> ID invertible.
 
 /// Targets semánticos estándar, en el mismo orden que el legacy v0.1.
 const BUTTON_TARGETS: &[&str] = &[
