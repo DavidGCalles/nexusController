@@ -9,7 +9,7 @@ use gilrs::{Axis, Button, EventType};
 use serde::Serialize;
 use std::collections::HashMap;
 
-use crate::codes::{axis_code, button_as_axis_code, button_code, split_axis_code};
+use crate::codes::{axis_code, axis_from_code, button_as_axis_code, button_code, button_from_code, split_axis_code};
 use crate::profile::{RuntimeMapping, VirtualTarget};
 
 /// Deadzone por defecto para ejes analógicos (se puede overridear por perfil).
@@ -124,6 +124,16 @@ impl InputState {
             if let Some(target) = mapping.buttons.get(&event.code) {
                 return self.apply_button(target, event.value > 0.5);
             }
+            // DPad como botones digitales: gilrs reporta el hat como 4 botones
+            // (DPadUp/Down/Left/Right). Si el perfil declara un hat, se enrutan
+            // a los campos dpad_* aunque no estén en el mapa de botones.
+            if !mapping.hats.is_empty() {
+                if let Some(btn) = button_from_code(event.code) {
+                    if let Some(changed) = self.apply_dpad_button(btn, event.value > 0.5) {
+                        return changed;
+                    }
+                }
+            }
             // ¿Será un botón-como-eje (gatillo analógico)?
             if let Some((true, btn_code)) = split_axis_code(event.code) {
                 // Reconstruimos el código original del mapa axes
@@ -138,11 +148,40 @@ impl InputState {
             if let Some(target) = mapping.axes.get(&event.code) {
                 return self.apply_axis(target, event.value, mapping, event.code);
             }
-            // ¿Hat?
+            // DPad como ejes (DPadX/DPadY): solo si el perfil declara hat.
+            if !mapping.hats.is_empty() {
+                if let Some(axis) = axis_from_code(event.code) {
+                    if matches!(axis, Axis::DPadX | Axis::DPadY) {
+                        if let Some(target) = mapping.hats.get(&0) {
+                            return self.apply_hat(target, event.value, axis);
+                        }
+                    }
+                }
+            }
+            // ¿Hat genérico?
             if let Some(target) = mapping.hats.get(&event.code) {
-                return self.apply_hat(target, event.value);
+                if let Some(axis) = axis_from_code(event.code) {
+                    return self.apply_hat(target, event.value, axis);
+                }
             }
             return false;
+        }
+    }
+
+    /// Botones DPad* de gilrs → campos dpad_*. Devuelve None si no es botón de dpad.
+    fn apply_dpad_button(&mut self, button: Button, pressed: bool) -> Option<bool> {
+        let slot = match button {
+            Button::DPadUp => &mut self.dpad_up,
+            Button::DPadDown => &mut self.dpad_down,
+            Button::DPadLeft => &mut self.dpad_left,
+            Button::DPadRight => &mut self.dpad_right,
+            _ => return None,
+        };
+        if *slot != pressed {
+            *slot = pressed;
+            Some(true)
+        } else {
+            Some(false)
         }
     }
 
@@ -199,15 +238,28 @@ impl InputState {
         false
     }
 
-    fn apply_hat(&mut self, target: &VirtualTarget, value: f32) -> bool {
-        if let VirtualTarget::DPad = target {
-            // value puede venir de DPadX/DPadY como eje; simplificación:
-            // para hats digitales gilrs usa Button::DPad*, así que aquí
-            // raramente llegará. Dejamos el dpad en false.
-            let _ = value;
+    /// Hat como ejes: DPadX (-1 izquierda, +1 derecha), DPadY (+1 arriba, -1 abajo).
+    fn apply_hat(&mut self, target: &VirtualTarget, value: f32, axis: Axis) -> bool {
+        if !matches!(target, VirtualTarget::DPad) {
             return false;
         }
-        false
+        let mut changed = false;
+        match axis {
+            Axis::DPadX => {
+                let left = value < -0.5;
+                let right = value > 0.5;
+                if self.dpad_left != left { self.dpad_left = left; changed = true; }
+                if self.dpad_right != right { self.dpad_right = right; changed = true; }
+            }
+            Axis::DPadY => {
+                let up = value > 0.5;
+                let down = value < -0.5;
+                if self.dpad_up != up { self.dpad_up = up; changed = true; }
+                if self.dpad_down != down { self.dpad_down = down; changed = true; }
+            }
+            _ => return false,
+        }
+        changed
     }
 }
 
@@ -335,5 +387,49 @@ mod tests {
         // Connected/Disconnected no llevan Code y deben devolver None
         assert_eq!(RawEvent::from_gilrs(&EventType::Connected), None);
         assert_eq!(RawEvent::from_gilrs(&EventType::Disconnected), None);
+    }
+
+    #[test]
+    fn dpad_buttons_route_when_hat_declared() {
+        let mapping = sample_mapping(); // declara hats: {"dpad": 0}
+        let mut state = InputState::new();
+        // DPadUp = botón código 15 en BUTTON_TABLE
+        let ev = RawEvent { code: 15, value: 1.0, is_button: true };
+        assert!(state.update(&ev, &mapping));
+        assert!(state.dpad_up);
+        let ev = RawEvent { code: 15, value: 0.0, is_button: true };
+        assert!(state.update(&ev, &mapping));
+        assert!(!state.dpad_up);
+        // DPadLeft = 17
+        let ev = RawEvent { code: 17, value: 1.0, is_button: true };
+        assert!(state.update(&ev, &mapping));
+        assert!(state.dpad_left);
+    }
+
+    #[test]
+    fn dpad_buttons_ignored_without_hat() {
+        let json = r#"{"name":"x","guid":"","buttons":{"face_bottom":0},"axes":{},"hats":{},"baseline":{}}"#;
+        let profile: ControllerProfile = serde_json::from_str(json).unwrap();
+        let mapping = profile.into_runtime_mapping().unwrap();
+        let mut state = InputState::new();
+        let ev = RawEvent { code: 15, value: 1.0, is_button: true };
+        assert!(!state.update(&ev, &mapping));
+        assert!(!state.dpad_up);
+    }
+
+    #[test]
+    fn dpad_axes_route_when_hat_declared() {
+        let mapping = sample_mapping();
+        let mut state = InputState::new();
+        // DPadX = eje código 6; +1 = derecha
+        let ev = RawEvent { code: 6, value: 1.0, is_button: false };
+        assert!(state.update(&ev, &mapping));
+        assert!(state.dpad_right);
+        assert!(!state.dpad_left);
+        // DPadY = eje código 7; +1 = arriba
+        let ev = RawEvent { code: 7, value: 1.0, is_button: false };
+        assert!(state.update(&ev, &mapping));
+        assert!(state.dpad_up);
+        assert!(!state.dpad_down);
     }
 }
