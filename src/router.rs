@@ -5,7 +5,7 @@
 //! `RuntimeMapping` cargado del perfil (#6) para actualizar un `InputState`
 //! estricto. Incluye normalización runtime de ejes (deadzone + baseline anti-drift).
 
-use gilrs::{Button, EventType};
+use gilrs::{Axis, Button, EventType};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -48,38 +48,42 @@ pub struct InputState {
 
 /// Evento raw abstraído del hardware: un código numérico (tabla canónica ADR-002)
 /// más un valor (1.0/0.0 para botones, -1..1 para ejes).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RawEvent {
     pub code: u32,
     pub value: f32,
     pub is_button: bool,
 }
 
+/// Conversión pura botón -> RawEvent (testable sin gilrs::ev::Code).
+fn button_event(button: Button, value: f32) -> Option<RawEvent> {
+    button_code(button).map(|code| RawEvent { code, value, is_button: true })
+}
+
+/// Conversión pura eje -> RawEvent (testable sin gilrs::ev::Code).
+fn axis_event(axis: Axis, value: f32) -> Option<RawEvent> {
+    axis_code(axis).map(|code| RawEvent { code, value, is_button: false })
+}
+
 impl RawEvent {
     /// Convierte un `gilrs::EventType` en un `RawEvent` usando el espacio de
     /// códigos canónico. Devuelve `None` para eventos que no son de entrada
     /// (Connected/Disconnected se gestionan aparte).
+    ///
+    /// Nota: gilrs 0.10`s `ev::Code` tiene campos privados y no se puede
+    /// construir a mano, así que los tests unitarios prueban `button_event`/
+    /// `axis_event` directamente; este método solo hace el match y delega.
     pub fn from_gilrs(event: &EventType) -> Option<RawEvent> {
         match event {
-            EventType::ButtonPressed(button, _) => {
-                button_code(*button).map(|code| RawEvent { code, value: 1.0, is_button: true })
-            }
-            EventType::ButtonReleased(button, _) => {
-                button_code(*button).map(|code| RawEvent { code, value: 0.0, is_button: true })
-            }
+            EventType::ButtonPressed(button, _) => button_event(*button, 1.0),
+            EventType::ButtonReleased(button, _) => button_event(*button, 0.0),
             EventType::ButtonChanged(button, value, _) => {
                 // Los gatillos analógicos (LeftTrigger2/RightTrigger2) llegan aquí
                 // como ButtonChanged con value en 0..1. Los tratamos como eje si
                 // el perfil los mapea como button-as-axis; si no, como botón digital.
-                button_code(*button).map(|code| RawEvent {
-                    code,
-                    value: *value,
-                    is_button: true, // se reclasifica abajo si es button-as-axis
-                })
+                button_event(*button, *value)
             }
-            EventType::AxisChanged(axis, value, _) => {
-                axis_code(*axis).map(|code| RawEvent { code, value: *value, is_button: false })
-            }
+            EventType::AxisChanged(axis, value, _) => axis_event(*axis, *value),
             _ => None,
         }
     }
@@ -211,7 +215,6 @@ impl InputState {
 mod tests {
     use super::*;
     use crate::profile::ControllerProfile;
-    use gilrs::Axis;
 
     fn sample_mapping() -> RuntimeMapping {
         let json = r#"{
@@ -311,17 +314,26 @@ mod tests {
         assert!(!state.update(&ev, &mapping));
     }
 
+    // gilrs 0.10::ev::Code no se puede construir a mano (campos privados):
+    // se testean los helpers puros que usa from_gilrs al hacer el match.
     #[test]
-    fn raw_event_from_gilrs_button() {
-        let ev = RawEvent::from_gilrs(&EventType::ButtonPressed(Button::South, 1.0));
+    fn button_event_maps_to_canonical_code() {
+        let ev = button_event(Button::South, 1.0);
         assert_eq!(ev, Some(RawEvent { code: 0, value: 1.0, is_button: true }));
-        let ev = RawEvent::from_gilrs(&EventType::ButtonReleased(Button::South, 0.0));
+        let ev = button_event(Button::South, 0.0);
         assert_eq!(ev, Some(RawEvent { code: 0, value: 0.0, is_button: true }));
     }
 
     #[test]
-    fn raw_event_from_gilrs_axis() {
-        let ev = RawEvent::from_gilrs(&EventType::AxisChanged(Axis::LeftStickX, 0.5, 0.5));
+    fn axis_event_maps_to_canonical_code() {
+        let ev = axis_event(Axis::LeftStickX, 0.5);
         assert_eq!(ev, Some(RawEvent { code: 0, value: 0.5, is_button: false }));
+    }
+
+    #[test]
+    fn from_gilrs_ignores_non_input_events() {
+        // Connected/Disconnected no llevan Code y deben devolver None
+        assert_eq!(RawEvent::from_gilrs(&EventType::Connected), None);
+        assert_eq!(RawEvent::from_gilrs(&EventType::Disconnected), None);
     }
 }
