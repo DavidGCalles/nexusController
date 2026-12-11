@@ -5,7 +5,10 @@
 //! - `router`: Dynamic Input Router "The Shim" (#8) — enruta RawEvents vía
 //!   el RuntimeMapping para actualizar un InputState estricto, con
 //!   normalización runtime de ejes (deadzone + baseline anti-drift).
+//! - `registry`: Input Registry multi-dispositivo con player indices
+//!   estables sobre GamepadIds inestables (#9).
 
 pub mod codes;
 pub mod profile;
+pub mod registry;
 pub mod router;
