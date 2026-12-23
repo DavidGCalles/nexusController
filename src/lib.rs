@@ -7,8 +7,11 @@
 //!   normalización runtime de ejes (deadzone + baseline anti-drift).
 //! - `protocol`: protocolo binario "Fast Path" (#5) — PackedState `<Hhhhhhh`
 //!   byte-compatible con el `struct.pack` de legacy-python/inputSource.py.
+//! - `registry`: Input Registry multi-dispositivo con player indices
+//!   estables sobre GamepadIds inestables (#9).
 
 pub mod codes;
 pub mod profile;
 pub mod protocol;
+pub mod registry;
 pub mod router;
