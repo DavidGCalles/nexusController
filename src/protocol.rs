@@ -56,8 +56,11 @@ pub fn pack_buttons(state: &InputState) -> u16 {
 /// Escala un eje float a `i16`, byte-idéntica al `f2i` de Python:
 /// `int(max(-1.0, min(1.0, v)) * 32767)`. Tanto `int()` en Python como el
 /// cast `as` en Rust truncan hacia cero (y el clamp satura a ±32767).
+/// El producto se calcula en `f64`: en `f32` el redondeo del producto
+/// podía diferir en 1 LSB del `int()` de Python (en `f64` el producto es
+/// exacto: 24 + 15 bits de mantisa <= 53).
 pub fn f32_to_i16(value: f32) -> i16 {
-    (value.clamp(-1.0, 1.0) * AXIS_SCALE) as i16
+    ((value.clamp(-1.0, 1.0) as f64) * (AXIS_SCALE as f64)) as i16
 }
 
 impl PackedState {
@@ -167,6 +170,9 @@ mod tests {
         // clamp fuera de [-1, 1]
         assert_eq!(f32_to_i16(2.0), 32767);
         assert_eq!(f32_to_i16(-2.0), -32767);
+        // Caso límite f32->f64: el producto exacto es 16383.99998..., int() trunca a 16383;
+        // en f32 el redondeo del producto lo empujaba a 16384.
+        assert_eq!(f32_to_i16(0.5000152587890625), 16383);
     }
 
     #[test]
