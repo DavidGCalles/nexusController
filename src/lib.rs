@@ -5,7 +5,10 @@
 //! - `router`: Dynamic Input Router "The Shim" (#8) — enruta RawEvents vía
 //!   el RuntimeMapping para actualizar un InputState estricto, con
 //!   normalización runtime de ejes (deadzone + baseline anti-drift).
+//! - `protocol`: protocolo binario "Fast Path" (#5) — PackedState `<Hhhhhhh`
+//!   byte-compatible con el `struct.pack` de legacy-python/inputSource.py.
 
 pub mod codes;
 pub mod profile;
+pub mod protocol;
 pub mod router;
